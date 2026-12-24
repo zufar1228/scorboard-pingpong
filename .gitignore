@@ -1,0 +1,6 @@
+.build/
+build_out/
+build_libs/
+*.tmp
+.DS_Store
+Thumbs.db

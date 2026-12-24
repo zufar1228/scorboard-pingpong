@@ -1,0 +1,25 @@
+PAPAN SKOR PINGPONG | ESP32 klasik 4 MB
+Target Arduino ESP32 Dev Module, core Espressif 2.0.17, partisi default.
+Jangan gunakan firmware ini untuk ESP32-S2, S3, C3 atau varian lain.
+
+PILIH SATU CARA
+
+1. HP dengan aplikasi flash BIN via USB OTG
+Ekstrak paket. Pastikan tipe chip ESP32 klasik dan flash 4 MB.
+Gunakan kabel data, sambungkan board, dan izinkan akses USB.
+Pilih file SkorPingpong-ESP32-4MB-0x0000.bin sebagai satu file
+gabungan pada alamat awal 0x0000. Jangan pilih 0x10000 atau OTA.
+Firmware akan mengganti program lama dan menimpa area pengaturan NVS.
+Simpan cadangan dahulu bila diperlukan. Jangan pilih hapus seluruh flash.
+Setelah flash berhasil, tekan EN untuk restart. Tidak perlu instal library.
+
+2. Aplikasi yang bisa kompilasi Arduino untuk ESP32
+Instal board ESP32 by Espressif Systems 2.0.17. Gunakan ESP32 Dev Module.
+Impor keempat ZIP di folder libraries satu per satu sebagai library.
+WiFi dan esp_http_server sudah termasuk dalam core ESP32.
+Buka SkorPingpongCepat/SkorPingpongCepat.ino lalu kompilasi dan upload.
+
+Sambungkan HP ke WiFi SKOR_PINGPONG dengan kata sandi pingpong123.
+Tetap terhubung walau tidak ada internet. Buka http://192.168.4.1/
+Tunggu tulisan Terhubung. Coba tombol + dan - kedua sisi dan RESET.
+Pastikan angka HP dan panel sama setelah konfirmasi.

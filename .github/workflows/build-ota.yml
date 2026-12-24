@@ -1,0 +1,79 @@
+name: Build & Release ESP32 OTA Firmware
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'SkorPingpongCepat/**'
+      - 'libraries/**'
+      - '.github/workflows/build-ota.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install arduino-cli & ESP32 core
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          sudo mv bin/arduino-cli /usr/local/bin/
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.10
+
+      - name: Extract bundled libraries
+        run: |
+          mkdir -p build_libs
+          for z in libraries/*.zip; do
+            unzip -q -o "$z" -d build_libs
+          done
+
+      - name: Compile ESP32 firmware
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32:PartitionScheme=min_spiffs" \
+            --libraries "$PWD/build_libs" \
+            --output-dir "$PWD/build_out" \
+            SkorPingpongCepat
+
+      - name: Generate version.json & prepare artifacts
+        id: meta
+        run: |
+          FW_VER=$(grep -oP '#define\s+FW_VERSION\s+"\K[^"]+' SkorPingpongCepat/SkorPingpongCepat.ino)
+          if [ -z "$FW_VER" ]; then FW_VER="0.0.0"; fi
+          cp build_out/SkorPingpongCepat.ino.bin build_out/firmware.bin
+          BIN_SIZE=$(stat -c%s build_out/firmware.bin)
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '"' "'" | cut -c1-120)
+          cat <<EOF > build_out/version.json
+          {
+            "version": "${FW_VER}",
+            "size": ${BIN_SIZE},
+            "notes": "${COMMIT_MSG}",
+            "url": "https://github.com/${{ github.repository }}/releases/latest/download/firmware.bin"
+          }
+          EOF
+          cat build_out/version.json
+          echo "version=${FW_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Firmware v${{ steps.meta.outputs.version }}
+          make_latest: true
+          body: |
+            Automated ESP32 OTA firmware build (`esp32:esp32:esp32:PartitionScheme=min_spiffs`).
+
+            - **Version**: `v${{ steps.meta.outputs.version }}`
+            - **Commit**: `${{ github.sha }}`
+            - File `firmware.bin` dan `version.json` otomatis dibaca oleh ESP32 melalui tombol **Periksa Pembaruan** di menu OTA.
+          files: |
+            build_out/firmware.bin
+            build_out/version.json
