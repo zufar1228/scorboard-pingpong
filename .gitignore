@@ -1,4 +1,6 @@
 .build/
+build/
+SkorPingpongCepat/build/
 build_out/
 build_libs/
 *.tmp

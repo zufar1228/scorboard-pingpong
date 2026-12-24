@@ -1,9 +1,0 @@
-{
-  "additionalFiles": "",
-  "compiler.optimization_flags": "-Os",
-  "customBuildProperties": "",
-  "fqbn": "esp32:esp32:esp32:PartitionScheme=min_spiffs",
-  "hardwareFolders": "C:\\Users\\zufar\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.10,C:\\Users\\zufar\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.10",
-  "otherLibrariesFolders": "C:\\Users\\zufar\\.gemini\\antigravity\\brain\\70872694-2c51-4251-9e91-1b19b87679e2\\scratch\\libs,C:\\Users\\zufar\\Documents\\Arduino\\libraries",
-  "sketchLocation": "C:\\Users\\zufar\\Downloads\\SkorPingpong-HP\\SkorPingpongCepat"
-}
