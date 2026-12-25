@@ -1,17 +1,18 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <DNSServer.h>
 #include <Preferences.h>
 #include <Update.h>
 #include <ArduinoOTA.h>
 #include <esp_http_server.h>
 #include <WebSocketsServer.h> // WebSockets oleh Markus Sattler
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+#include "webui_gz.h"
 
 // ===================== VERSI & GITHUB OTA =====================
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.0.1"
 #define GH_MANIFEST_URL "https://github.com/zufar1228/scorboard-pingpong/releases/latest/download/version.json"
 #define GH_DEFAULT_BIN_URL "https://github.com/zufar1228/scorboard-pingpong/releases/latest/download/firmware.bin"
 
@@ -19,7 +20,7 @@
 const char* apSsid = "SKOR_PINGPONG";
 const char* apPass = "pingpong123";
 WebSocketsServer kanal(81);
-DNSServer dnsServer;
+WiFiUDP dnsUdp;
 Preferences prefs;
 bool aktif = false;
 
@@ -744,6 +745,7 @@ static esp_err_t sendJson(httpd_req_t *req, const char* status, const String& bo
   httpd_resp_set_status(req, status);
   httpd_resp_set_type(req, "application/json; charset=utf-8");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(req, "Connection", "close");
   return httpd_resp_send(req, body.c_str(), body.length());
 }
 
@@ -902,625 +904,122 @@ static void ghOtaTask(void *param) {
   vTaskDelete(nullptr);
 }
 
-// ===================== HALAMAN WEB UI =====================
-static const char halaman[] PROGMEM = R"HTML(
-<!doctype html><html lang="id"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Skor Pingpong</title>
-<style>
-*{box-sizing:border-box}body{background:#141920;color:#fff;font:15px Arial,sans-serif;text-align:center;max-width:560px;margin:auto;padding:12px}
-h1{font-size:19px;margin:4px 0 4px}main{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-section{background:#222b36;border-radius:16px;padding:10px 8px}
-.srv{height:16px;font-size:11px;font-weight:bold;color:#ffdd44;letter-spacing:.4px}
-.nm{font-size:13px;font-weight:bold;letter-spacing:.6px;color:#e6eef7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-b.sc{display:block;font-size:clamp(48px,17vw,86px);font-variant-numeric:tabular-nums;line-height:1.05;margin:4px 0}
-button{touch-action:manipulation;user-select:none;border:0;border-radius:12px;width:100%;font:bold 32px Arial;padding:11px;margin-top:8px;background:#087950;color:#fff;cursor:pointer}
-button:active{filter:brightness(1.3)}button:disabled{opacity:.4;cursor:not-allowed}
-.minus{background:#aa3341}
-#status{color:#93dfdc;font-size:13px;margin:4px 0 8px}small{color:#9cb0c5;font-size:12px}
-h2{margin:12px 0 6px;font-size:20px}
-.alert{display:none;background:#f59e0b;color:#111;font-weight:bold;font-size:13px;padding:9px 10px;border-radius:12px;margin-bottom:10px;animation:bl 1s infinite}
-@keyframes bl{50%{opacity:.55}}
-.boxWin,.boxCel{display:none;background:#222b36;border:1.5px solid #fbbf24;border-radius:16px;padding:12px;margin-bottom:10px}
-.boxCel{background:#1b2c23;border-color:#34d399}
-.btnWin{background:#fbbf24;color:#141920;font-size:15px;padding:12px}
-.btnNew{background:#087950;color:#fff;font-size:14px;padding:11px}
-.ctrlRow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}
-.ctrlRow button{font:bold 13px Arial;padding:10px 6px;margin:0}
-.btnBlue{background:#1d6fa5}.btnAmber{background:#d97706}.btnGray{background:#334155}
-#btnMenu{margin-top:14px;background:#1c242e;color:#8fa3b8;font:600 13px Arial;padding:9px 12px;border:1px solid #2e3b4b}
-#panelOta{display:none;text-align:left;background:#1b232d;border:1px solid #2e3b4b;border-radius:16px;padding:13px;margin-top:10px}
-#panelOta.open{display:block}
-.hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
-.hd h3{margin:0;font-size:15px;color:#93dfdc}
-.btnSm{width:auto;font:600 12px Arial;padding:7px 10px;margin:0;border-radius:8px;background:#2c3949;color:#e6eef7}
-.card{background:#222b36;border-radius:12px;padding:11px;margin-top:9px}
-.card h4{margin:0 0 7px;font-size:13px;color:#ffd272}
-.kv{font-size:12px;color:#cfd9e6;line-height:1.55}
-.kv span{color:#93dfdc;font-weight:bold}
-.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
-.row2 button{font:600 13px Arial;padding:9px;margin:0}
-.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:4px}
-.btnRed{background:#9e3340}.btnGreen{background:#0b7d53}
-label{display:block;font-size:12px;color:#a8b8ca;margin:7px 0 3px}
-input[type=text],input[type=password],input[type=file],select{width:100%;padding:8px 9px;border-radius:8px;border:1px solid #39485b;background:#141920;color:#fff;font-size:13px}
-.pwWrap{display:flex;gap:6px}.pwWrap input{flex:1}
-#wifiList{max-height:150px;overflow-y:auto;margin-top:6px;display:flex;flex-direction:column;gap:5px}
-.net{display:flex;justify-content:space-between;align-items:center;background:#171e26;border:1px solid #2c3847;border-radius:8px;padding:7px 9px;font-size:12px;cursor:pointer}
-.net .meta{color:#8fa3b8;font-size:11px;white-space:nowrap;margin-left:8px}
-.msg{font-size:12px;margin-top:7px;color:#93dfdc;min-height:16px}.msg.err{color:#ff8a93}
-.bar{width:100%;height:11px;background:#141920;border-radius:6px;overflow:hidden;margin-top:7px;border:1px solid #324153;display:none}
-.bar>div{height:100%;width:0%;background:#18a974;transition:width .15s}
-.hint{font-size:12px;color:#9cb0c5;line-height:1.4;margin:0 0 7px}
-/* Modal Setup Pertandingan */
-.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:50;padding:14px;overflow-y:auto;text-align:left}
-.modal.open{display:flex;align-items:center;justify-content:center}
-.mbox{background:#1b232d;border:1px solid #3a4a5e;border-radius:16px;padding:14px;width:100%;max-width:460px}
-.cPick{display:flex;align-items:center;justify-content:space-between;background:#222b36;padding:6px 9px;border-radius:8px;font-size:12px;margin:0}
-.cPick input[type=color]{width:30px;height:24px;border:0;background:transparent;padding:0;cursor:pointer}
-.rad{display:flex;align-items:center;justify-content:center;gap:5px;background:#222b36;padding:7px 6px;border-radius:8px;font-size:12px;margin:0;cursor:pointer}
-.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:middle;margin-left:3px;border:1px solid #556}
-</style>
+// Web UI GZIP dimuat dari webui_gz.h (sumber: webui.html)
 
-<h1>PAPAN SKOR PINGPONG</h1>
-<p id="status" role="status">Menghubungkan…</p>
-<div id="swapAlert" class="alert">⇄ TUKAR POSISI PEMAIN!</div>
+// ===================== SMART CAPTIVE DNS =====================
+// Hanya jawab 192.168.4.1 untuk domain captive portal & lokal;
+// domain aplikasi background (WA/Play/YouTube) langsung dibalas NXDOMAIN
+// supaya tidak membanjiri socket TCP port 80/443 ESP32!
+static bool isCaptiveOrLocalHost(const char* host) {
+  return strstr(host, "connectivitycheck") != nullptr ||
+         strstr(host, "clients3.google") != nullptr ||
+         strstr(host, "clients.l.google") != nullptr ||
+         strstr(host, "captive.apple") != nullptr ||
+         strstr(host, "msftconnecttest") != nullptr ||
+         strstr(host, "msftncsi") != nullptr ||
+         strstr(host, "detectportal.firefox") != nullptr ||
+         strstr(host, "skor-pingpong") != nullptr ||
+         strstr(host, "pingpong.local") != nullptr;
+}
 
-<div id="boxWin" class="boxWin">
-  <div style="font-size:12px;color:#fcd34d;font-weight:bold">PERTANDINGAN SELESAI</div>
-  <button id="btnConfirmWin" class="btnWin" type="button">🏆 KONFIRMASI KEMENANGAN</button>
-  <div style="font-size:11px;color:#9cb0c5;margin-top:6px">Tekan Undo / (−) jika perlu revisi sebelum konfirmasi.</div>
-</div>
-
-<div id="boxCel" class="boxCel">
-  <div style="font-size:14px;color:#6ee7b7;font-weight:bold">🎉 PERAYAAN KEMENANGAN AKTIF</div>
-  <div id="celInfo" style="font-size:12px;color:#d1fae5;margin:6px 0"></div>
-  <button id="btnCelNew" class="btnNew" type="button">▶ MULAI PERTANDINGAN BARU</button>
-</div>
-
-<div id="scoreArea">
-  <main>
-    <section>
-      <div id="srvL" class="srv"></div>
-      <div id="nmL" class="nm">KIRI</div>
-      <b id="scL" class="sc">–</b>
-      <button disabled data-a="L">+</button>
-      <button disabled class="minus" data-a="l">−</button>
-    </section>
-    <section>
-      <div id="srvR" class="srv"></div>
-      <div id="nmR" class="nm">KANAN</div>
-      <b id="scR" class="sc">–</b>
-      <button disabled data-a="R">+</button>
-      <button disabled class="minus" data-a="r">−</button>
-    </section>
-  </main>
-  <h2>SET <span id="setL">–</span> – <span id="setR">–</span></h2>
-  <small id="waktu"></small>
-  <div class="ctrlRow">
-    <button id="btnNewMatch" class="btnGreen" type="button">▶ Match Baru</button>
-    <button id="btnSwap" class="btnBlue" disabled data-a="S">⇄ Tukar Sisi</button>
-    <button id="btnUndo" class="btnAmber" disabled data-a="U">↩ Undo</button>
-  </div>
-</div>
-
-<button id="btnMenu" type="button">⚙ Menu WiFi &amp; Update Firmware (OTA)</button>
-
-<div id="panelOta" aria-hidden="true">
-  <div class="hd">
-    <h3>WiFi &amp; Update Firmware (v<span id="fwVer">–</span>)</h3>
-    <button id="btnTutup" class="btnSm" type="button">Tutup ✕</button>
-  </div>
-
-  <div class="card">
-    <h4>Status Jaringan</h4>
-    <div class="kv">
-      AP ESP32: <span id="stAp">SKOR_PINGPONG (192.168.4.1)</span><br>
-      WiFi Internet (STA): <span id="stSta">Memuat…</span><br>
-      IP WiFi Router: <span id="stIp">–</span>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="hd" style="margin-bottom:4px">
-      <h4 style="margin:0">WiFi Tersedia</h4>
-      <button id="btnScan" class="btnSm" type="button">Pindai WiFi</button>
-    </div>
-    <div id="wifiList"><small>Tekan "Pindai WiFi" untuk melihat jaringan tersedia.</small></div>
-    <label for="inSsid">SSID WiFi</label>
-    <input id="inSsid" type="text" placeholder="Pilih dari daftar atau ketik SSID" autocomplete="off">
-    <label for="inPass">Password WiFi</label>
-    <div class="pwWrap">
-      <input id="inPass" type="password" placeholder="Kosongkan jika WiFi terbuka" autocomplete="off">
-      <button id="btnEye" class="btnSm" type="button">Lihat</button>
-    </div>
-    <div class="row2">
-      <button id="btnConn" class="btnBlue" type="button">Hubungkan</button>
-      <button id="btnDisc" class="btnRed" type="button">Putuskan</button>
-    </div>
-    <div id="wifiMsg" class="msg"></div>
-  </div>
-
-  <div class="card">
-    <h4>Update Online dari GitHub</h4>
-    <p class="hint">Pastikan ESP32 terhubung ke WiFi internet di atas, lalu tekan <b>Periksa Pembaruan</b> untuk cek rilis terbaru di repo <code>zufar1228/scorboard-pingpong</code>.</p>
-    <div class="row2">
-      <button id="btnGhCheck" class="btnBlue" type="button">Periksa Pembaruan</button>
-      <button id="btnGhUpdate" class="btnGreen" type="button" disabled>Update Sekarang</button>
-    </div>
-    <div class="bar" id="ghBar"><div id="ghFill"></div></div>
-    <div id="ghMsg" class="msg"></div>
-  </div>
-
-  <div class="card">
-    <h4>Upload Firmware Manual (.bin via AP ESP32)</h4>
-    <p class="hint">Cadangan offline: pilih file <b>.bin</b> aplikasi ESP32 langsung dari HP yang terhubung ke AP <b>SKOR_PINGPONG</b>.</p>
-    <input id="binFile" type="file" accept=".bin,application/octet-stream">
-    <div style="margin-top:8px">
-      <button id="btnOta" class="btnGreen" style="font:600 13px Arial;padding:9px;margin:0" type="button">Upload File .bin</button>
-    </div>
-    <div class="bar" id="otaBar"><div id="barFill"></div></div>
-    <div id="otaMsg" class="msg"></div>
-  </div>
-</div>
-
-<!-- MODAL POPUP SETUP MATCH BARU -->
-<div id="setupModal" class="modal">
-  <div class="mbox">
-    <div class="hd" style="border-bottom:1px solid #2e3b4b;padding-bottom:7px">
-      <h3>Setup Pertandingan Baru</h3>
-      <button id="btnCloseModal" class="btnSm" type="button">✕</button>
-    </div>
-
-    <div class="row2" style="margin-top:0">
-      <div>
-        <label for="mNameA">Pemain A (max 8)</label>
-        <input id="mNameA" type="text" maxlength="8" placeholder="PEMAIN A">
-      </div>
-      <div>
-        <label for="mNameB">Pemain B (max 8)</label>
-        <input id="mNameB" type="text" maxlength="8" placeholder="PEMAIN B">
-      </div>
-    </div>
-
-    <div class="row2">
-      <label class="cPick"><span>Skor A</span><input id="mColA" type="color" value="#ff2222"></label>
-      <label class="cPick"><span>Skor B</span><input id="mColB" type="color" value="#22dd66"></label>
-      <label class="cPick"><span>Warna Nama</span><input id="mColName" type="color" value="#ffffff"></label>
-      <label class="cPick"><span>Garis Tengah</span><input id="mColLine" type="color" value="#1a66ff"></label>
-    </div>
-    <div style="font-size:11px;color:#9cb0c5;margin-top:6px;display:flex;justify-content:space-between;background:#141920;padding:6px 8px;border-radius:8px">
-      <span>Warna Set otomatis senada skor:</span>
-      <span>A<i id="swA" class="sw"></i> &nbsp; B<i id="swB" class="sw"></i></span>
-    </div>
-
-    <label>Format Pertandingan</label>
-    <div class="row3">
-      <label class="rad"><input type="radio" name="mBo" value="3"> Best of 3</label>
-      <label class="rad"><input type="radio" name="mBo" value="5" checked> Best of 5</label>
-      <label class="rad"><input type="radio" name="mBo" value="7"> Best of 7</label>
-    </div>
-
-    <label>Servis Pertama (Bola Awal)</label>
-    <div class="row2" style="margin-top:4px">
-      <label class="rad"><input type="radio" name="mSrv" value="0" checked> Pemain A (Kiri)</label>
-      <label class="rad"><input type="radio" name="mSrv" value="1"> Pemain B (Kanan)</label>
-    </div>
-
-    <div class="row2">
-      <div>
-        <label for="mFont">Font Nama Panel</label>
-        <select id="mFont">
-          <option value="0">3×5 (≤5 diam, 6–8 jalan)</option>
-          <option value="1">4×6 (≤4 diam, 5–8 jalan)</option>
-        </select>
-      </div>
-      <div>
-        <label>Kecerahan: <span id="mBrVal" style="color:#93dfdc">55%</span></label>
-        <input id="mBright" type="range" min="15" max="100" value="55" style="width:100%;margin-top:8px">
-      </div>
-    </div>
-
-    <div class="row2" style="margin-top:12px">
-      <button id="btnApplyVisual" class="btnBlue" type="button">Simpan Warna/Nama</button>
-      <button id="btnStartMatch" class="btnGreen" type="button">▶ MULAI MATCH</button>
-    </div>
-    <div id="setupMsg" class="msg"></div>
-  </div>
-</div>
-
-<script>
-const el=id=>document.getElementById(id);
-const actBtns=[...document.querySelectorAll('button[data-a]')];
-let ws=null, siap=false, st=null, terakhir=0, statusTimer=null, ghPollTimer=null, firstPopupShown=false;
-
-function deriveSetHex(hex){
-  const r=parseInt(hex.slice(1,3),16)/255, g=parseInt(hex.slice(3,5),16)/255, b=parseInt(hex.slice(5,7),16)/255;
-  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
-  let h=0, s=mx===0?0:d/mx, v=mx;
-  if(d!==0){
-    if(mx===r) h=((g-b)/d+(g<b?6:0))*60;
-    else if(mx===g) h=((b-r)/d+2)*60;
-    else h=((r-g)/d+4)*60;
+static bool processSmartDns() {
+  int pktLen = dnsUdp.parsePacket();
+  if (pktLen < 12) {
+    if (pktLen > 0) dnsUdp.flush();
+    return false;
   }
-  if(s<0.15){h=200;s=0.35;v=0.85;}else{h=(h+28)%360;s=Math.max(0.55,s*0.80);v=Math.max(0.70,v*0.90);}
-  const c=v*s, x=c*(1-Math.abs((h/60)%2-1)), m=v-c;
-  let r1=0,g1=0,b1=0;
-  if(h<60){r1=c;g1=x;}else if(h<120){r1=x;g1=c;}else if(h<180){g1=c;b1=x;}
-  else if(h<240){g1=x;b1=c;}else if(h<300){r1=x;b1=c;}else{r1=c;b1=x;}
-  const th=n=>Math.round((n+m)*255).toString(16).padStart(2,'0');
-  return '#'+th(r1)+th(g1)+th(b1);
-}
-function updateSwatches(){
-  el('swA').style.background=deriveSetHex(el('mColA').value);
-  el('swB').style.background=deriveSetHex(el('mColB').value);
-}
+  uint8_t buf[256];
+  int len = dnsUdp.read(buf, sizeof(buf) - 16);
+  if (len < 12) return true;
+  if (buf[2] & 0x80) return true; // Abaikan packet response
 
-function renderUI(){
-  if(!st) return;
-  el('fwVer').textContent=st.v||'2.0.0';
-  const sw=st.sw;
-  const nL=sw?st.nB:st.nA, nR=sw?st.nA:st.nB;
-  const sL=sw?st.sB:st.sA, sR=sw?st.sA:st.sB;
-  const setL=sw?st.setB:st.setA, setR=sw?st.setA:st.setB;
-  const cL=sw?st.cB:st.cA, cR=sw?st.cA:st.cB;
-  const csL=sw?st.csB:st.csA, csR=sw?st.csA:st.csB;
-  const srvL=sw?(st.srv===1):(st.srv===0);
+  // Parse QNAME
+  char host[128];
+  int hLen = 0, pos = 12;
+  while (pos < len && buf[pos] != 0) {
+    uint8_t lab = buf[pos++];
+    if (lab > 63 || pos + lab > len) return true;
+    if (hLen > 0 && hLen < (int)sizeof(host) - 1) host[hLen++] = '.';
+    for (uint8_t i = 0; i < lab; ++i) {
+      char c = (char)buf[pos++];
+      if (c >= 'A' && c <= 'Z') c += 32;
+      if (hLen < (int)sizeof(host) - 1) host[hLen++] = c;
+    }
+  }
+  host[hLen] = '\0';
+  if (pos >= len) return true;
+  pos++; // skip 0x00 terminator
+  if (pos + 4 > len) return true;
 
-  el('nmL').textContent=nL; el('nmR').textContent=nR;
-  el('scL').textContent=sL; el('scR').textContent=sR;
-  el('scL').style.color=cL; el('scR').style.color=cR;
-  el('setL').textContent=setL; el('setR').textContent=setR;
-  el('setL').style.color=csL; el('setR').style.color=csR;
-  el('srvL').textContent=(!st.fin && srvL)?'● SERVIS':'';
-  el('srvR').textContent=(!st.fin && !srvL)?'● SERVIS':'';
+  uint16_t qType = ((uint16_t)buf[pos] << 8) | buf[pos + 1];
+  int qEnd = pos + 4;
 
-  el('swapAlert').style.display=st.al?'block':'none';
-  if(st.al) el('swapAlert').textContent='⇄ '+(st.alTxt||'TUKAR POSISI PEMAIN!');
+  // Reset NSCOUNT & ARCOUNT
+  buf[8] = buf[9] = buf[10] = buf[11] = 0;
 
-  const wName=st.win===0?st.nA:(st.win===1?st.nB:'');
-  el('boxWin').style.display=(st.fin && !st.cel)?'block':'none';
-  if(wName) el('btnConfirmWin').textContent='🏆 KONFIRMASI KEMENANGAN "'+wName+'"';
-
-  el('boxCel').style.display=st.cel?'block':'none';
-  el('scoreArea').style.display=st.cel?'none':'block';
-  if(st.cel && wName) el('celInfo').textContent='Panel LED menampilkan animasi juara untuk '+wName+' ('+st.setA+'–'+st.setB+').';
-
-  el('status').textContent=st.cel?'Perayaan Kemenangan':
-    st.fin?'Menunggu konfirmasi kemenangan wasit':
-    'Terhubung · Best of '+st.bo+' (Menang '+st.ws+' set)';
-
-  for(const b of actBtns){
-    const a=b.dataset.a;
-    if(a==='U') b.disabled=!siap||!st.undo;
-    else if(a==='S') b.disabled=!siap||st.cel;
-    else if(a==='L'||a==='R') b.disabled=!siap||st.fin||st.cel;
-    else b.disabled=!siap||st.cel;
+  int respLen = qEnd;
+  if (qType == 1 && isCaptiveOrLocalHost(host) && (qEnd + 16 <= (int)sizeof(buf))) {
+    // Reply A record -> AP IP (192.168.4.1)
+    buf[2] = 0x81; buf[3] = 0x80; // QR=1, RD=1, RA=1, NoError
+    buf[6] = 0x00; buf[7] = 0x01; // ANCOUNT = 1
+    IPAddress ip = WiFi.softAPIP();
+    uint8_t ans[16] = {
+      0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01,
+      0x00, 0x00, 0x00, 0x3C, 0x00, 0x04,
+      ip[0], ip[1], ip[2], ip[3]
+    };
+    memcpy(buf + qEnd, ans, 16);
+    respLen = qEnd + 16;
+  } else {
+    // Reply NXDOMAIN langsung agar app background HP berhenti spam koneksi
+    buf[2] = 0x81; buf[3] = 0x83; // QR=1, RD=1, RA=1, NXDOMAIN
+    buf[6] = 0x00; buf[7] = 0x00; // ANCOUNT = 0
   }
 
-  // Pop-up setup otomatis saat pertama terhubung bila pertandingan belum dimulai
-  if(!firstPopupShown && !st.ms && !st.cel){
-    firstPopupShown=true;
-    openSetupModal();
-  }
+  dnsUdp.beginPacket(dnsUdp.remoteIP(), dnsUdp.remotePort());
+  dnsUdp.write(buf, respLen);
+  dnsUdp.endPacket();
+  return true;
 }
-
-function sendWs(ch){
-  if(!siap||!ws||ws.readyState!==1)return;
-  try{ws.send(ch);}catch(e){putus(ws);}
-}
-for(const b of actBtns) b.onclick=()=>{if(!b.disabled)sendWs(b.dataset.a);};
-el('btnConfirmWin').onclick=()=>sendWs('W');
-
-function putus(k){
-  if(k!==ws)return;
-  ws=null;siap=false;
-  for(const b of actBtns)b.disabled=true;
-  el('status').textContent='Koneksi terputus. Menyambung kembali…';
-  el('waktu').textContent='';
-  try{k.close();}catch(e){}
-  setTimeout(sambung,700);
-}
-function sambung(){
-  const k=ws=new WebSocket('ws://'+location.hostname+':81/','arduino');
-  terakhir=performance.now();
-  k.onclose=k.onerror=()=>putus(k);
-  k.onmessage=e=>{
-    if(k!==ws)return;
-    terakhir=performance.now();
-    if(e.data==='!')return;
-    try{
-      st=JSON.parse(e.data);
-      siap=true;
-      if(st.us>0) el('waktu').textContent='Proses ESP32 '+(st.us/1000).toFixed(2)+' ms';
-      renderUI();
-    }catch(err){}
-  };
-}
-setInterval(()=>{
-  if(!ws)return;
-  const now=performance.now();
-  if(now-terakhir>7000)return putus(ws);
-  if(siap&&ws.readyState===1&&now-terakhir>1800)ws.send('?');
-},500);
-sambung();
-
-// === MODAL SETUP MATCH BARU ===
-function openSetupModal(){
-  if(st){
-    el('mNameA').value=st.nA||'PEMAIN A';
-    el('mNameB').value=st.nB||'PEMAIN B';
-    el('mColA').value=st.cA||'#ff2222';
-    el('mColB').value=st.cB||'#22dd66';
-    el('mColName').value=st.cN||'#ffffff';
-    el('mColLine').value=st.cL||'#1a66ff';
-    el('mBright').value=st.br||55;
-    el('mBrVal').textContent=(st.br||55)+'%';
-    el('mFont').value=String(st.fm||0);
-    const rb=document.querySelector('input[name="mBo"][value="'+(st.bo||5)+'"]');
-    if(rb)rb.checked=true;
-    const rs=document.querySelector('input[name="mSrv"][value="'+(st.fs||0)+'"]');
-    if(rs)rs.checked=true;
-  }
-  updateSwatches();
-  setMsg('setupMsg','',false);
-  el('setupModal').classList.add('open');
-}
-el('btnNewMatch').onclick=openSetupModal;
-el('btnCelNew').onclick=openSetupModal;
-el('btnCloseModal').onclick=()=>el('setupModal').classList.remove('open');
-el('mColA').oninput=updateSwatches;
-el('mColB').oninput=updateSwatches;
-el('mBright').oninput=()=>el('mBrVal').textContent=el('mBright').value+'%';
-
-async function submitMatchSetup(resetMatch){
-  const bo=document.querySelector('input[name="mBo"]:checked').value;
-  const fs=document.querySelector('input[name="mSrv"]:checked').value;
-  const body='nameA='+encodeURIComponent(el('mNameA').value.trim())+
-    '&nameB='+encodeURIComponent(el('mNameB').value.trim())+
-    '&colA='+encodeURIComponent(el('mColA').value)+
-    '&colB='+encodeURIComponent(el('mColB').value)+
-    '&colName='+encodeURIComponent(el('mColName').value)+
-    '&colLine='+encodeURIComponent(el('mColLine').value)+
-    '&bestOf='+bo+'&firstSrv='+fs+
-    '&bright='+el('mBright').value+'&font='+el('mFont').value+
-    '&reset='+(resetMatch?'1':'0');
-  try{
-    const r=await fetch('/api/match/setup',{
-      method:'POST',
-      headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body
-    });
-    const d=await r.json();
-    if(d.ok){
-      firstPopupShown=true;
-      el('setupModal').classList.remove('open');
-    }else{
-      setMsg('setupMsg',d.msg||'Gagal menyimpan',true);
-    }
-  }catch(e){
-    setMsg('setupMsg','Gagal terhubung ke ESP32',true);
-  }
-}
-el('btnStartMatch').onclick=()=>submitMatchSetup(true);
-el('btnApplyVisual').onclick=()=>submitMatchSetup(false);
-
-// === MENU TERSEMBUNYI WIFI & OTA ===
-function setMsg(id,txt,isErr){
-  const m=el(id);
-  m.textContent=txt||'';
-  m.className='msg'+(isErr?' err':'');
-}
-async function muatStatus(){
-  try{
-    const r=await fetch('/api/wifi/status',{cache:'no-store'});
-    const d=await r.json();
-    el('stAp').textContent=d.apSsid+' ('+d.apIp+')';
-    if(d.staConnected){
-      el('stSta').textContent='Terhubung ke '+d.staSsid+' ('+d.rssi+' dBm)';
-      el('stIp').textContent=d.staIp;
-    }else if(d.staConnecting){
-      el('stSta').textContent='Menghubungkan ke '+(d.savedSsid||'WiFi')+'…';
-      el('stIp').textContent='–';
-    }else{
-      el('stSta').textContent=d.savedSsid?('Belum terhubung ('+d.savedSsid+')'):'Tidak terhubung';
-      el('stIp').textContent='–';
-    }
-    if(!el('inSsid').value && d.savedSsid) el('inSsid').value=d.savedSsid;
-  }catch(e){}
-}
-function bukaPanel(buka){
-  const p=el('panelOta');
-  p.classList.toggle('open',buka);
-  p.setAttribute('aria-hidden',buka?'false':'true');
-  if(buka){
-    muatStatus();pindaiWifi();
-    if(!statusTimer)statusTimer=setInterval(muatStatus,3000);
-    p.scrollIntoView({behavior:'smooth',block:'start'});
-  }else if(statusTimer){
-    clearInterval(statusTimer);statusTimer=null;
-  }
-}
-el('btnMenu').onclick=()=>bukaPanel(!el('panelOta').classList.contains('open'));
-el('btnTutup').onclick=()=>bukaPanel(false);
-el('btnEye').onclick=()=>{
-  const inp=el('inPass'), show=inp.type==='password';
-  inp.type=show?'text':'password';
-  el('btnEye').textContent=show?'Sembunyi':'Lihat';
-};
-
-async function pindaiWifi(){
-  const btn=el('btnScan'), list=el('wifiList');
-  btn.disabled=true;
-  list.innerHTML='<small>Memindai jaringan WiFi…</small>';
-  try{
-    let r=await fetch('/api/wifi/scan?start=1',{cache:'no-store'});
-    let d=await r.json(), tries=0;
-    while(d.scanning && tries<20){
-      await new Promise(res=>setTimeout(res,500));
-      r=await fetch('/api/wifi/scan',{cache:'no-store'});
-      d=await r.json();tries++;
-    }
-    if(!d.networks||!d.networks.length){
-      list.innerHTML='<small>Tidak ada WiFi ditemukan.</small>';
-    }else{
-      list.innerHTML='';
-      for(const n of d.networks){
-        const it=document.createElement('div');it.className='net';
-        const nm=document.createElement('span');nm.textContent=n.ssid;
-        const mt=document.createElement('span');mt.className='meta';
-        mt.textContent=(n.open?'Terbuka':'Terkunci')+' · '+n.rssi+' dBm';
-        it.appendChild(nm);it.appendChild(mt);
-        it.onclick=()=>{el('inSsid').value=n.ssid;el('inPass').focus();setMsg('wifiMsg','SSID "'+n.ssid+'" dipilih.',false);};
-        list.appendChild(it);
-      }
-    }
-  }catch(e){list.innerHTML='<small>Gagal memindai WiFi.</small>';}
-  btn.disabled=false;
-}
-el('btnScan').onclick=pindaiWifi;
-
-el('btnConn').onclick=async()=>{
-  const s=el('inSsid').value.trim(), p=el('inPass').value;
-  if(!s){setMsg('wifiMsg','Isi SSID WiFi dahulu.',true);return;}
-  el('btnConn').disabled=true;
-  setMsg('wifiMsg','Menyimpan & menghubungkan ke '+s+'…',false);
-  try{
-    const r=await fetch('/api/wifi/connect',{
-      method:'POST',
-      headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:'ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent(p)
-    });
-    const d=await r.json();
-    setMsg('wifiMsg',d.msg||'Diproses.',!d.ok);
-    setTimeout(muatStatus,1800);
-  }catch(e){setMsg('wifiMsg','Gagal mengirim pengaturan WiFi.',true);}
-  el('btnConn').disabled=false;
-};
-el('btnDisc').onclick=async()=>{
-  el('btnDisc').disabled=true;
-  try{
-    const r=await fetch('/api/wifi/disconnect',{method:'POST'});
-    const d=await r.json();
-    setMsg('wifiMsg',d.msg||'WiFi diputuskan.',!d.ok);
-    el('inSsid').value='';el('inPass').value='';muatStatus();
-  }catch(e){setMsg('wifiMsg','Gagal memutuskan WiFi.',true);}
-  el('btnDisc').disabled=false;
-};
-
-// === GITHUB CLOUD OTA ===
-el('btnGhCheck').onclick=async()=>{
-  el('btnGhCheck').disabled=true;
-  el('btnGhUpdate').disabled=true;
-  setMsg('ghMsg','Memeriksa pembaruan di GitHub…',false);
-  try{
-    const r=await fetch('/api/ota/check',{cache:'no-store'});
-    const d=await r.json();
-    if(!d.ok){
-      setMsg('ghMsg',d.msg||'Gagal memeriksa pembaruan.',true);
-    }else if(d.updateAvailable){
-      setMsg('ghMsg','Tersedia versi v'+d.latest+' (saat ini v'+d.current+')'+(d.notes?' — '+d.notes:''),false);
-      el('btnGhUpdate').disabled=false;
-    }else{
-      setMsg('ghMsg','Firmware sudah versi terbaru (v'+d.current+').',false);
-    }
-  }catch(e){
-    setMsg('ghMsg','Gagal menghubungi ESP32.',true);
-  }
-  el('btnGhCheck').disabled=false;
-};
-
-el('btnGhUpdate').onclick=async()=>{
-  el('btnGhUpdate').disabled=true;
-  el('btnGhCheck').disabled=true;
-  el('ghBar').style.display='block';
-  el('ghFill').style.width='0%';
-  setMsg('ghMsg','Memulai unduhan firmware dari GitHub…',false);
-  try{
-    const r=await fetch('/api/ota/github',{method:'POST'});
-    const d=await r.json();
-    if(!d.ok){
-      setMsg('ghMsg','Gagal: '+(d.msg||'Error'),true);
-      el('btnGhCheck').disabled=false;
-      return;
-    }
-    if(ghPollTimer)clearInterval(ghPollTimer);
-    ghPollTimer=setInterval(async()=>{
-      try{
-        const pr=await fetch('/api/ota/progress',{cache:'no-store'});
-        const pd=await pr.json();
-        el('ghFill').style.width=(pd.progress||0)+'%';
-        setMsg('ghMsg',pd.msg||'',pd.state==='error');
-        if(pd.state==='done'){
-          clearInterval(ghPollTimer);ghPollTimer=null;
-          setTimeout(()=>location.reload(),6000);
-        }else if(pd.state==='error'){
-          clearInterval(ghPollTimer);ghPollTimer=null;
-          el('btnGhCheck').disabled=false;
-          el('btnGhUpdate').disabled=false;
-        }
-      }catch(e){}
-    },450);
-  }catch(e){
-    setMsg('ghMsg','Gagal memulai OTA GitHub.',true);
-    el('btnGhCheck').disabled=false;
-  }
-};
-
-// === MANUAL .BIN OTA ===
-el('btnOta').onclick=()=>{
-  const f=el('binFile').files[0];
-  if(!f){setMsg('otaMsg','Pilih file firmware .bin terlebih dahulu.',true);return;}
-  if(!f.name.toLowerCase().endsWith('.bin')){setMsg('otaMsg','File harus berekstensi .bin.',true);return;}
-  const btn=el('btnOta'), bar=el('otaBar'), fill=el('barFill');
-  btn.disabled=true;bar.style.display='block';fill.style.width='0%';
-  setMsg('otaMsg','Mengunggah '+f.name+' ('+Math.round(f.size/1024)+' KB)…',false);
-  const xhr=new XMLHttpRequest();
-  xhr.open('POST','/api/ota',true);
-  xhr.setRequestHeader('Content-Type','application/octet-stream');
-  xhr.upload.onprogress=e=>{
-    if(e.lengthComputable){
-      const pct=Math.round((e.loaded/e.total)*100);
-      fill.style.width=pct+'%';
-      setMsg('otaMsg','Mengunggah firmware: '+pct+'%',false);
-    }
-  };
-  xhr.onload=()=>{
-    let d={ok:false,msg:'Respon tidak valid'};
-    try{d=JSON.parse(xhr.responseText);}catch(e){}
-    if(xhr.status===200&&d.ok){
-      fill.style.width='100%';
-      setMsg('otaMsg',d.msg||'Berhasil! ESP32 restart…',false);
-      setTimeout(()=>location.reload(),5500);
-    }else{
-      setMsg('otaMsg','Gagal: '+(d.msg||('HTTP '+xhr.status)),true);
-      btn.disabled=false;
-    }
-  };
-  xhr.onerror=()=>{setMsg('otaMsg','Koneksi terputus saat upload.',true);btn.disabled=false;};
-  xhr.send(f);
-};
-</script></html>
-)HTML";
 
 // ===================== HTTP HANDLERS =====================
 static esp_err_t buka(httpd_req_t *req) {
+  static const char etag[] = "\"v" FW_VERSION "\"";
+  char inm[32] = {0};
+  if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof(inm)) == ESP_OK &&
+      strcmp(inm, etag) == 0) {
+    httpd_resp_set_status(req, "304 Not Modified");
+    httpd_resp_set_hdr(req, "ETag", etag);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    return httpd_resp_send(req, nullptr, 0);
+  }
   httpd_resp_set_type(req, "text/html; charset=utf-8");
-  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  return httpd_resp_send(req, halaman, sizeof(halaman) - 1);
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "ETag", etag);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  httpd_resp_set_hdr(req, "Connection", "close");
+  return httpd_resp_send(req, (const char*)HALAMAN_GZ, HALAMAN_GZ_LEN);
 }
 
 static esp_err_t faviconEmpty(httpd_req_t *req) {
   httpd_resp_set_status(req, "204 No Content");
+  httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
+  httpd_resp_set_hdr(req, "Connection", "close");
+  return httpd_resp_send(req, nullptr, 0);
+}
+
+static esp_err_t captiveProbe(httpd_req_t *req) {
+  httpd_resp_set_status(req, "302 Found");
+  httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(req, "Connection", "close");
   return httpd_resp_send(req, nullptr, 0);
 }
 
 static esp_err_t captiveRedirect(httpd_req_t *req, httpd_err_code_t err) {
   (void)err;
-  httpd_resp_set_status(req, "302 Found");
-  httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
-  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  return httpd_resp_send(req, "Redirecting...", HTTPD_RESP_USE_STRLEN);
+  return captiveProbe(req);
 }
 
 static esp_err_t apiMatchSetup(httpd_req_t *req) {
@@ -1812,12 +1311,11 @@ void setup() {
   renderPanel();
 
   WiFi.mode(WIFI_AP_STA);
-  WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   if (!WiFi.softAP(apSsid, apPass, 6, 0, 4)) { Serial.println("WiFi AP gagal"); return; }
+  WiFi.setSleep(false);
 
-  dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer.start(53, "*", WiFi.softAPIP());
+  dnsUdp.begin(53);
 
   prefs.begin("wifi", true);
   staSsid = prefs.getString("ssid", "");
@@ -1842,23 +1340,29 @@ void setup() {
   httpd_handle_t server = nullptr;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.lru_purge_enable = true;
-  cfg.max_uri_handlers = 16;
+  cfg.max_open_sockets = 10;
+  cfg.max_uri_handlers = 20;
   cfg.stack_size = 10240;
-  cfg.recv_wait_timeout = 30;
-  cfg.send_wait_timeout = 30;
+  cfg.recv_wait_timeout = 3;
+  cfg.send_wait_timeout = 5;
 
   httpd_uri_t uris[] = {
-    { "/",                    HTTP_GET,  buka,              nullptr },
-    { "/favicon.ico",         HTTP_GET,  faviconEmpty,      nullptr },
-    { "/api/match/setup",     HTTP_POST, apiMatchSetup,     nullptr },
-    { "/api/wifi/status",     HTTP_GET,  apiWifiStatus,     nullptr },
-    { "/api/wifi/scan",       HTTP_GET,  apiWifiScan,       nullptr },
-    { "/api/wifi/connect",    HTTP_POST, apiWifiConnect,    nullptr },
-    { "/api/wifi/disconnect", HTTP_POST, apiWifiDisconnect, nullptr },
-    { "/api/ota",             HTTP_POST, apiOtaUpload,      nullptr },
-    { "/api/ota/check",       HTTP_GET,  apiOtaCheck,       nullptr },
-    { "/api/ota/github",      HTTP_POST, apiOtaGithub,      nullptr },
-    { "/api/ota/progress",    HTTP_GET,  apiOtaProgress,    nullptr }
+    { "/",                     HTTP_GET,  buka,              nullptr },
+    { "/favicon.ico",          HTTP_GET,  faviconEmpty,      nullptr },
+    { "/generate_204",         HTTP_GET,  captiveProbe,      nullptr },
+    { "/gen_204",              HTTP_GET,  captiveProbe,      nullptr },
+    { "/hotspot-detect.html",  HTTP_GET,  captiveProbe,      nullptr },
+    { "/connecttest.txt",      HTTP_GET,  captiveProbe,      nullptr },
+    { "/ncsi.txt",             HTTP_GET,  captiveProbe,      nullptr },
+    { "/api/match/setup",      HTTP_POST, apiMatchSetup,     nullptr },
+    { "/api/wifi/status",      HTTP_GET,  apiWifiStatus,     nullptr },
+    { "/api/wifi/scan",        HTTP_GET,  apiWifiScan,       nullptr },
+    { "/api/wifi/connect",     HTTP_POST, apiWifiConnect,    nullptr },
+    { "/api/wifi/disconnect",  HTTP_POST, apiWifiDisconnect, nullptr },
+    { "/api/ota",              HTTP_POST, apiOtaUpload,      nullptr },
+    { "/api/ota/check",        HTTP_GET,  apiOtaCheck,       nullptr },
+    { "/api/ota/github",       HTTP_POST, apiOtaGithub,      nullptr },
+    { "/api/ota/progress",     HTTP_GET,  apiOtaProgress,    nullptr }
   };
 
   if (httpd_start(&server, &cfg) != ESP_OK) { Serial.println("HTTP gagal"); return; }
@@ -1882,6 +1386,7 @@ void loop() {
   if (staConnecting) {
     if (WiFi.status() == WL_CONNECTED) {
       staConnecting = false;
+      WiFi.setSleep(false);
       Serial.print("STA IP: ");
       Serial.println(WiFi.localIP());
     } else if (millis() - staConnectStart > 15000) {
@@ -1891,9 +1396,9 @@ void loop() {
     }
   }
   if (aktif && !otaInProgress) {
-    dnsServer.processNextRequest();
+    for (int k = 0; k < 8 && processSmartDns(); ++k) {}
     kanal.loop();
-    ArduinoOTA.handle();
+    if (WiFi.status() == WL_CONNECTED) ArduinoOTA.handle();
 
     if (wsBroadcastNeeded) {
       wsBroadcastNeeded = false;
@@ -1902,8 +1407,7 @@ void loop() {
     }
 
     uint32_t now = millis();
-    bool needTick = (now - lastAnimMs >= 140);
-    if (needTick) {
+    if (now - lastAnimMs >= 140) {
       lastAnimMs = now;
       animTick++;
       stateDirty = true;
