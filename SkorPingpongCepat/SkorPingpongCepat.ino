@@ -12,7 +12,7 @@
 #include "webui_gz.h"
 
 // ===================== VERSI & GITHUB OTA =====================
-#define FW_VERSION "2.0.1"
+#define FW_VERSION "2.0.2"
 #define GH_MANIFEST_URL "https://github.com/zufar1228/scorboard-pingpong/releases/latest/download/version.json"
 #define GH_DEFAULT_BIN_URL "https://github.com/zufar1228/scorboard-pingpong/releases/latest/download/firmware.bin"
 
@@ -62,6 +62,7 @@ struct MatchSnap {
   bool decidingSwapped;
   bool celebrating;
   int winnerIdx;
+  uint8_t firstServer;
 };
 
 struct MatchState {
@@ -73,6 +74,8 @@ struct MatchState {
   uint8_t fontMode;     // 0 = 3x5, 1 = 4x6
   uint8_t bestOf;       // 3, 5, 7
   uint8_t firstServer;  // 0 = A, 1 = B
+  int8_t offsetX;       // -4..+4 LED horizontal calibration (default +2)
+  uint8_t clkPhase;     // 1 = ON (default), 0 = OFF
   int score[2];
   int set[2];
   bool swapped;
@@ -265,6 +268,7 @@ static void saveUndo() {
   ms.undoSnap.decidingSwapped = ms.decidingSwapped;
   ms.undoSnap.celebrating = ms.celebrating;
   ms.undoSnap.winnerIdx = ms.winnerIdx;
+  ms.undoSnap.firstServer = ms.firstServer;
   ms.canUndo = true;
 }
 
@@ -287,6 +291,9 @@ static void loadConfigPrefs() {
   uint8_t bo     = prefs.getUChar("bo", 5);
   ms.bestOf      = (bo == 3 || bo == 5 || bo == 7) ? bo : 5;
   ms.firstServer = prefs.getUChar("fs", 0) ? 1 : 0;
+  int8_t ox      = prefs.getChar("ox", 2);
+  ms.offsetX     = (int8_t)constrain((int)ox, -4, 4);
+  ms.clkPhase    = prefs.getUChar("cp", 1) ? 1 : 0;
   prefs.end();
 }
 
@@ -302,6 +309,8 @@ static void saveConfigPrefs() {
   prefs.putUChar("fm", ms.fontMode);
   prefs.putUChar("bo", ms.bestOf);
   prefs.putUChar("fs", ms.firstServer);
+  prefs.putChar("ox", ms.offsetX);
+  prefs.putUChar("cp", ms.clkPhase);
   prefs.end();
 }
 
@@ -399,25 +408,32 @@ static void drawSwapBanner() {
   fbText(3, 17, "POSISI", rgb24To565(0xFFFFFF), 1, 2, 0, 64);
 }
 
+static void perimeterPixel(int idx, int &px, int &py) {
+  if (idx < 64) { px = idx; py = 0; }
+  else if (idx < 95) { px = 63; py = idx - 63; }
+  else if (idx < 158) { px = 63 - (idx - 94); py = 31; }
+  else { px = 0; py = 31 - (idx - 157); }
+}
+
 static void drawCelebration() {
-  static const uint32_t rainbow[5] = {0xFF3355, 0xFFBB00, 0x22EE88, 0x33BBFF, 0xEE55FF};
-  for (int x = 0; x < 64; x += 2) {
-    uint16_t c = rgb24To565(rainbow[(x + animTick) % 5]);
-    fbPx(x, 0, c);
-    fbPx(63 - x, 31, c);
+  static const uint32_t rainbow[6] = {0xFF3355, 0xFFBB00, 0x22EE88, 0x33BBFF, 0xAA66FF, 0xFF66CC};
+  // Bingkai pelangi utuh 4 sisi (188 LED keliling, berputar searah jarum jam)
+  for (int i = 0; i < 188; ++i) {
+    if (((i + (int)animTick) & 1) == 0) {
+      int px, py;
+      perimeterPixel(i, px, py);
+      uint16_t c = rgb24To565(rainbow[((i + (int)animTick) >> 1) % 6]);
+      fbPx(px, py, c);
+    }
   }
-  for (int y = 0; y < 32; y += 2) {
-    uint16_t c = rgb24To565(rainbow[(y + animTick) % 5]);
-    fbPx(0, y, c);
-    fbPx(63, 31 - y, c);
-  }
+  // Kembang api strictly di dalam bingkai (x=2..61, y=2..29)
   for (int i = 0; i < 18; ++i) {
-    int sx = ((int)sparks[i].x + (int)animTick * sparks[i].vx + 6400) % 62 + 1;
-    int sy = ((int)sparks[i].y + (int)animTick * sparks[i].vy + 3200) % 30 + 1;
+    int sx = ((int)sparks[i].x + (int)animTick * sparks[i].vx + 6000) % 60 + 2;
+    int sy = ((int)sparks[i].y + (int)animTick * sparks[i].vy + 2800) % 28 + 2;
     fbPx(sx, sy, rgb24To565(sparks[i].col));
   }
   uint16_t hdrCol = ((animTick % 4) < 2) ? rgb24To565(0xFFD700) : rgb24To565(0xFFFFFF);
-  fbText(17, 3, "JUARA!", hdrCol, 1, 1, 1, 62);
+  fbText(15, 3, "MENANG!", hdrCol, 1, 1, 2, 60);
 
   int wi = (ms.winnerIdx == 1) ? 1 : 0;
   const char* nm = ms.name[wi];
@@ -430,10 +446,14 @@ static void drawCelebration() {
     int wPx = nlen * 5 - 1;
     fbText((64 - wPx) / 2, 14, nm, wCol, 1, 1, 2, 60);
   }
-  char stxt[12];
-  snprintf(stxt, sizeof(stxt), "%d-%d", ms.set[0], ms.set[1]);
-  int sPx = strlen(stxt) * 5 - 1;
-  fbText((64 - sPx) / 2, 24, stxt, rgb24To565(0x93DFDC), 1, 1, 2, 60);
+
+  // Skor set akhir dengan warna masing-masing pemain (misal 3-2)
+  char s0[3], s1[3];
+  snprintf(s0, sizeof(s0), "%d", ms.set[0]);
+  snprintf(s1, sizeof(s1), "%d", ms.set[1]);
+  fbText(25, 24, s0, rgb24To565(ms.colScore[0]), 1, 1, 2, 60);
+  fbText(30, 24, "-", rgb24To565(0xFFFFFF), 1, 1, 2, 60);
+  fbText(35, 24, s1, rgb24To565(ms.colScore[1]), 1, 1, 2, 60);
 }
 
 static void renderPanel() {
@@ -469,17 +489,20 @@ static void renderPanel() {
       int srv = currentServerIdx();
       bool srvLeft = (srv == li);
       uint16_t bCol = ((animTick % 6) < 4) ? rgb24To565(0xFFEE22) : rgb24To565(0xFFAA00);
-      if (srvLeft) fbRect(0, 1, 2, 2, bCol);
-      else         fbRect(62, 1, 2, 2, bCol);
+      // Penanda servis 2x3 px di sudut luar atas (lebih jelas dari 5 m)
+      if (srvLeft) fbRect(0, 1, 2, 3, bCol);
+      else         fbRect(62, 1, 2, 3, bCol);
     }
   }
 
-  // Diff-flush: hanya pixel yang berubah -> nol flicker!
+  // Diff-flush dengan circular horizontal calibration offsetX (+2 default)
+  int ox = (int)ms.offsetX;
   for (int y = 0; y < PANEL_HEIGHT; ++y) {
     for (int x = 0; x < PANEL_WIDTH; ++x) {
       uint16_t c = fb[y][x];
       if (!prevFbValid || prevFb[y][x] != c) {
-        display->drawPixel(x, y, c);
+        int dx = (x + ox + PANEL_WIDTH) % PANEL_WIDTH;
+        display->drawPixel(dx, y, c);
         prevFb[y][x] = c;
       }
     }
@@ -529,6 +552,8 @@ static String buildStateJson(int senderId, uint32_t procUs) {
   j += "\"bo\":" + String(ms.bestOf) + ",";
   j += "\"ws\":" + String(ws) + ",";
   j += "\"fs\":" + String(ms.firstServer) + ",";
+  j += "\"ox\":" + String((int)ms.offsetX) + ",";
+  j += "\"cp\":" + String((int)ms.clkPhase) + ",";
   j += "\"sA\":" + String(ms.score[0]) + ",\"sB\":" + String(ms.score[1]) + ",";
   j += "\"setA\":" + String(ms.set[0]) + ",\"setB\":" + String(ms.set[1]) + ",";
   j += "\"sw\":" + String(ms.swapped ? "true" : "false") + ",";
@@ -555,6 +580,7 @@ static void terapkanAksi(char aksi) {
       ms.decidingSwapped = ms.undoSnap.decidingSwapped;
       ms.celebrating = ms.undoSnap.celebrating;
       ms.winnerIdx = ms.undoSnap.winnerIdx;
+      ms.firstServer = ms.undoSnap.firstServer;
       ms.swapAlertUntil = 0;
       ms.swapAlertReason[0] = '\0';
       ms.canUndo = false;
@@ -582,6 +608,16 @@ static void terapkanAksi(char aksi) {
     saveUndo();
     ms.swapped = !ms.swapped;
     ms.swapAlertUntil = 0;
+    stateDirty = true;
+    return;
+  }
+
+  if (aksi == 'B') {
+    int ws = winSets();
+    if (ms.set[0] >= ws || ms.set[1] >= ws) return;
+    saveUndo();
+    ms.firstServer ^= 1;
+    saveConfigPrefs();
     stateDirty = true;
     return;
   }
@@ -654,7 +690,7 @@ void peristiwa(uint8_t id, WStype_t jenis, uint8_t *data, size_t n) {
   } else if (jenis == WStype_TEXT && n == 1) {
     char aksi = (char)data[0];
     if (aksi == '?') { kanal.sendTXT(id, "!"); return; }
-    if (!aksi || !strchr("LlRrSUW", aksi)) return;
+    if (!aksi || !strchr("LlRrSUBW", aksi)) return;
     uint32_t awal = micros();
     terapkanAksi(aksi);
     renderPanel();
@@ -1294,6 +1330,40 @@ static esp_err_t apiOtaUpload(httpd_req_t *req) {
   return sendJson(req, "200 OK", "{\"ok\":true,\"msg\":\"Firmware berhasil diunggah! ESP32 akan restart...\"}");
 }
 
+static esp_err_t apiPanelCalib(httpd_req_t *req) {
+  String body = readReqBody(req, 256);
+  if (!body.length()) return sendJson(req, "400 Bad Request", "{\"ok\":false,\"msg\":\"Data kosong\"}");
+  bool needRestart = false;
+
+  String oxStr = getFormParam(body, "ox");
+  if (oxStr.length() > 0) {
+    int ox = constrain(oxStr.toInt(), -4, 4);
+    ms.offsetX = (int8_t)ox;
+    if (display) display->clearScreen();
+    prevFbValid = false;
+    stateDirty = true;
+    wsBroadcastNeeded = true;
+  }
+
+  String cpStr = getFormParam(body, "cp");
+  if (cpStr.length() > 0) {
+    uint8_t newCp = cpStr.toInt() ? 1 : 0;
+    if (newCp != ms.clkPhase) {
+      ms.clkPhase = newCp;
+      needRestart = true;
+    }
+  }
+
+  saveConfigPrefs();
+  if (needRestart) {
+    pendingRestart = true;
+    restartAt = millis() + 900;
+    return sendJson(req, "200 OK", "{\"ok\":true,\"restarting\":true,\"msg\":\"Clock Phase diubah, ESP32 restart...\"}");
+  }
+  String sign = (ms.offsetX > 0) ? "+" : "";
+  return sendJson(req, "200 OK", "{\"ok\":true,\"restarting\":false,\"msg\":\"Geser X diatur ke " + sign + String((int)ms.offsetX) + " LED.\"}");
+}
+
 // ===================== SETUP & LOOP =====================
 void setup() {
   Serial.begin(115200);
@@ -1303,6 +1373,7 @@ void setup() {
 
   HUB75_I2S_CFG config(PANEL_WIDTH, PANEL_HEIGHT, PANEL_CHAIN);
   config.gpio = pins;
+  config.clkphase = (ms.clkPhase != 0);
   display = new MatrixPanel_I2S_DMA(config);
   if (!display->begin()) { Serial.println("Panel gagal"); return; }
   applyBrightness();
@@ -1355,6 +1426,7 @@ void setup() {
     { "/connecttest.txt",      HTTP_GET,  captiveProbe,      nullptr },
     { "/ncsi.txt",             HTTP_GET,  captiveProbe,      nullptr },
     { "/api/match/setup",      HTTP_POST, apiMatchSetup,     nullptr },
+    { "/api/panel/calib",      HTTP_POST, apiPanelCalib,     nullptr },
     { "/api/wifi/status",      HTTP_GET,  apiWifiStatus,     nullptr },
     { "/api/wifi/scan",        HTTP_GET,  apiWifiScan,       nullptr },
     { "/api/wifi/connect",     HTTP_POST, apiWifiConnect,    nullptr },

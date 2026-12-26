@@ -19,9 +19,9 @@ h2{margin:12px 0 6px;font-size:20px}
 .boxCel{background:#1b2c23;border-color:#34d399}
 .btnWin{background:#fbbf24;color:#141920;font-size:15px;padding:12px}
 .btnNew{background:#087950;color:#fff;font-size:14px;padding:11px}
-.ctrlRow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}
+.ctrlRow{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 .ctrlRow button{font:bold 13px Arial;padding:10px 6px;margin:0}
-.btnBlue{background:#1d6fa5}.btnAmber{background:#d97706}.btnGray{background:#334155}
+.btnBlue{background:#1d6fa5}.btnAmber{background:#d97706}.btnGray{background:#334155}.btnPurple{background:#6d28d9}
 #btnMenu{margin-top:14px;background:#1c242e;color:#8fa3b8;font:600 13px Arial;padding:9px 12px;border:1px solid #2e3b4b}
 #panelOta{display:none;text-align:left;background:#1b232d;border:1px solid #2e3b4b;border-radius:16px;padding:13px;margin-top:10px}
 #panelOta.open{display:block}
@@ -94,6 +94,7 @@ input[type=text],input[type=password],input[type=file],select{width:100%;padding
   <div class="ctrlRow">
     <button id="btnNewMatch" class="btnGreen" type="button">▶ Match Baru</button>
     <button id="btnSwap" class="btnBlue" disabled data-a="S">⇄ Tukar Sisi</button>
+    <button id="btnSwapSrv" class="btnPurple" disabled data-a="B">● Tukar Servis</button>
     <button id="btnUndo" class="btnAmber" disabled data-a="U">↩ Undo</button>
   </div>
 </div>
@@ -104,6 +105,22 @@ input[type=text],input[type=password],input[type=file],select{width:100%;padding
   <div class="hd">
     <h3>WiFi &amp; Update Firmware (v<span id="fwVer">–</span>)</h3>
     <button id="btnTutup" class="btnSm" type="button">Tutup ✕</button>
+  </div>
+
+  <div class="card">
+    <h4>Kalibrasi Posisi Panel LED</h4>
+    <p class="hint">Jika tepi panel tergeser atau *wrap*, atur geser horizontal X secara langsung (disimpan permanen).</p>
+    <div style="display:flex;align-items:center;gap:6px">
+      <button id="btnOxMin" class="btnSm" type="button">◀ −1</button>
+      <div style="flex:1;text-align:center;font-weight:bold;color:#93dfdc;font-size:13px">Geser X: <span id="oxVal">+2</span> LED</div>
+      <button id="btnOxPlus" class="btnSm" type="button">+1 ▶</button>
+      <button id="btnOxDef" class="btnSm" type="button">Reset</button>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding-top:8px;border-top:1px solid #2e3b4b">
+      <span style="font-size:12px;color:#cfd9e6">Clock Phase: <b id="cpVal" style="color:#93dfdc">ON</b></span>
+      <button id="btnCpToggle" class="btnSm" type="button">Ubah (Restart)</button>
+    </div>
+    <div id="calibMsg" class="msg"></div>
   </div>
 
   <div class="card">
@@ -278,7 +295,10 @@ function renderUI(){
 
   el('boxCel').style.display=st.cel?'block':'none';
   el('scoreArea').style.display=st.cel?'none':'block';
-  if(st.cel && wName) el('celInfo').textContent='Panel LED menampilkan animasi juara untuk '+wName+' ('+st.setA+'–'+st.setB+').';
+  if(st.cel && wName) el('celInfo').textContent='Panel LED menampilkan animasi MENANG untuk '+wName+' ('+st.setA+'–'+st.setB+').';
+
+  if(typeof st.ox==='number') el('oxVal').textContent=(st.ox>0?'+':'')+st.ox;
+  if(typeof st.cp==='number') el('cpVal').textContent=st.cp?'ON':'OFF';
 
   el('status').textContent=st.cel?'Perayaan Kemenangan':
     st.fin?'Menunggu konfirmasi kemenangan wasit':
@@ -288,6 +308,7 @@ function renderUI(){
     const a=b.dataset.a;
     if(a==='U') b.disabled=!siap||!st.undo;
     else if(a==='S') b.disabled=!siap||st.cel;
+    else if(a==='B') b.disabled=!siap||st.fin||st.cel;
     else if(a==='L'||a==='R') b.disabled=!siap||st.fin||st.cel;
     else b.disabled=!siap||st.cel;
   }
@@ -398,6 +419,27 @@ async function submitMatchSetup(resetMatch){
 }
 el('btnStartMatch').onclick=()=>submitMatchSetup(true);
 el('btnApplyVisual').onclick=()=>submitMatchSetup(false);
+
+// === KALIBRASI PANEL LED ===
+async function kirimCalib(ox, cp){
+  let body='';
+  if(typeof ox==='number') body+='ox='+ox;
+  if(typeof cp==='number') body+=(body?'&':'')+'cp='+cp;
+  try{
+    const r=await fetch('/api/panel/calib',{
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body
+    });
+    const d=await r.json();
+    setMsg('calibMsg', d.msg||'Tersimpan.', !d.ok);
+    if(d.restarting) setTimeout(()=>location.reload(), 4500);
+  }catch(e){setMsg('calibMsg','Gagal menyimpan kalibrasi.',true);}
+}
+el('btnOxMin').onclick=()=>{const cur=(st&&typeof st.ox==='number')?st.ox:2; kirimCalib(Math.max(-4,cur-1), null);};
+el('btnOxPlus').onclick=()=>{const cur=(st&&typeof st.ox==='number')?st.ox:2; kirimCalib(Math.min(4,cur+1), null);};
+el('btnOxDef').onclick=()=>kirimCalib(2, null);
+el('btnCpToggle').onclick=()=>{const cur=(st&&typeof st.cp==='number')?st.cp:1; kirimCalib(null, cur?0:1);};
 
 // === MENU TERSEMBUNYI WIFI & OTA ===
 function setMsg(id,txt,isErr){
